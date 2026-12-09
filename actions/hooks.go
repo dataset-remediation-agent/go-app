@@ -4,8 +4,11 @@ import (
 	"encoding/json"
 	"io/ioutil"
 	"net/http"
+	"net/url"
 	"strconv"
+	"strings"
 
+	"github.com/aws/aws-sdk-go/aws/endpoints"
 	"github.com/gin-gonic/gin"
 	sns "github.com/robbiet480/go.sns"
 	"github.com/sirupsen/logrus"
@@ -42,7 +45,51 @@ func HandleHook(storage storage.Storage) gin.HandlerFunc {
 		}
 
 		if payload.Type == emails.SubConfirmationType {
-			response, err := http.Get(payload.SubscribeURL)
+			subscribeURL, err := url.Parse(payload.SubscribeURL)
+			if err != nil || subscribeURL.Scheme != "https" || subscribeURL.User != nil || subscribeURL.Opaque != "" {
+				logger.From(c).Error("handle hook: invalid SNS subscription URL")
+				c.AbortWithStatus(http.StatusBadRequest)
+				return
+			}
+
+			// Use the AWS SDK's regional SNS endpoints as the allow-list.
+			var snsHost string
+			labels := strings.SplitN(subscribeURL.Hostname(), ".", 3)
+			if len(labels) == 3 && labels[0] == "sns" {
+				region := labels[1]
+				for _, partition := range endpoints.DefaultPartitions() {
+					if _, ok := partition.Regions()[region]; !ok {
+						continue
+					}
+					endpoint, err := partition.EndpointFor("sns", region, endpoints.StrictMatchingOption)
+					if err != nil {
+						continue
+					}
+					if subscribeURL.Host == endpoint.Hostname || subscribeURL.Host == endpoint.Hostname+":443" {
+						snsHost = endpoint.Hostname
+						break
+					}
+				}
+			}
+			if snsHost == "" {
+				logger.From(c).Error("handle hook: unexpected SNS subscription host")
+				c.AbortWithStatus(http.StatusBadRequest)
+				return
+			}
+
+			confirmationURL := url.URL{
+				Scheme:   "https",
+				Host:     snsHost,
+				Path:     subscribeURL.Path,
+				RawPath:  subscribeURL.RawPath,
+				RawQuery: subscribeURL.RawQuery,
+			}
+			client := &http.Client{
+				CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+					return http.ErrUseLastResponse
+				},
+			}
+			response, err := client.Get(confirmationURL.String())
 			if err != nil {
 				logger.From(c).WithError(err).Error("handle hook: AWS unable to confirm SNS subscription")
 				c.AbortWithStatus(http.StatusBadRequest)
