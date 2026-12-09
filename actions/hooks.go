@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"io/ioutil"
 	"net/http"
+	"net/url"
 	"strconv"
 
 	"github.com/gin-gonic/gin"
@@ -42,7 +43,35 @@ func HandleHook(storage storage.Storage) gin.HandlerFunc {
 		}
 
 		if payload.Type == emails.SubConfirmationType {
-			response, err := http.Get(payload.SubscribeURL)
+			parsedURL, err := url.Parse(payload.SubscribeURL)
+			if err != nil {
+				logger.From(c).WithField("subscribe_url", payload.SubscribeURL).WithError(err).Error("handle hook: invalid subscribe URL")
+				c.AbortWithStatus(http.StatusBadRequest)
+				return
+			}
+
+			// Only allow subscription confirmation against known AWS SNS hosts.
+			// This list must contain all SNS hosts the application expects to call.
+			allowedHosts := map[string]struct{}{
+				"sns.amazonaws.com":              {},
+				"sns.us-east-1.amazonaws.com":   {},
+				"sns.eu-west-1.amazonaws.com":   {},
+				"sns.us-west-2.amazonaws.com":   {},
+			}
+
+			if parsedURL.Scheme != "https" {
+				logger.From(c).WithField("subscribe_url", payload.SubscribeURL).Error("handle hook: subscribe URL must use https")
+				c.AbortWithStatus(http.StatusBadRequest)
+				return
+			}
+
+			if _, ok := allowedHosts[parsedURL.Hostname()]; !ok {
+				logger.From(c).WithField("subscribe_url", payload.SubscribeURL).Error("handle hook: unauthorized subscribe URL host")
+				c.AbortWithStatus(http.StatusBadRequest)
+				return
+			}
+
+			response, err := http.Get(parsedURL.String())
 			if err != nil {
 				logger.From(c).WithError(err).Error("handle hook: AWS unable to confirm SNS subscription")
 				c.AbortWithStatus(http.StatusBadRequest)
