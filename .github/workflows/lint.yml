@@ -1,0 +1,30 @@
+name: Lint
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    container: golang:1.18-bullseye
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: gofmt
+        shell: bash
+        run: |
+          unformatted=$(gofmt -l .)
+          echo "$unformatted"
+          test -z "$unformatted"
+      - name: go vet
+        shell: bash
+        run: |
+          go mod download
+          go run github.com/rakyll/statik -ns=migrations -src=./storage/migrations/sqlite3 -f
+          go vet ./...
