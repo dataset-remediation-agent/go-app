@@ -65,8 +65,13 @@ func HandleHook(storage storage.Storage) gin.HandlerFunc {
 					if err != nil {
 						continue
 					}
-					if subscribeURL.Host == endpoint.Hostname || subscribeURL.Host == endpoint.Hostname+":443" {
-						snsHost = endpoint.Hostname
+					endpointURL, err := url.Parse(endpoint.URL)
+					if err != nil {
+						continue
+					}
+					endpointHostname := endpointURL.Hostname()
+					if subscribeURL.Host == endpointHostname || subscribeURL.Host == endpointHostname+":443" {
+						snsHost = endpointHostname
 						break
 					}
 				}
