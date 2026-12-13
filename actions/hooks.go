@@ -57,9 +57,12 @@ func HandleHook(storage storage.Storage) gin.HandlerFunc {
 			for _, partition := range endpoints.DefaultPartitions() {
 				for region := range partition.Regions() {
 					endpoint, err := partition.EndpointFor("sns", region, endpoints.StrictMatchingOption)
-					if err == nil && confirmationURL.Host == endpoint.Hostname {
-						host = endpoint.Hostname
-						break
+					if err == nil {
+						endpointURL, err := url.Parse(endpoint.URL)
+						if err == nil && confirmationURL.Host == endpointURL.Host {
+							host = endpointURL.Host
+							break
+						}
 					}
 				}
 				if host != "" {
