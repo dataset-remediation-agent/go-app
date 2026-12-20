@@ -4,8 +4,11 @@ import (
 	"encoding/json"
 	"io/ioutil"
 	"net/http"
+	"net/url"
 	"strconv"
 
+	"github.com/aws/aws-sdk-go/aws/arn"
+	"github.com/aws/aws-sdk-go/aws/endpoints"
 	"github.com/gin-gonic/gin"
 	sns "github.com/robbiet480/go.sns"
 	"github.com/sirupsen/logrus"
@@ -42,7 +45,46 @@ func HandleHook(storage storage.Storage) gin.HandlerFunc {
 		}
 
 		if payload.Type == emails.SubConfirmationType {
-			response, err := http.Get(payload.SubscribeURL)
+			confirmationURL, err := url.Parse(payload.SubscribeURL)
+			if err != nil || confirmationURL.Scheme != "https" || confirmationURL.User != nil ||
+				confirmationURL.Opaque != "" || (confirmationURL.Path != "" && confirmationURL.Path != "/") {
+				c.AbortWithStatus(http.StatusBadRequest)
+				return
+			}
+
+			query, err := url.ParseQuery(confirmationURL.RawQuery)
+			if err != nil || query.Get("Action") != "ConfirmSubscription" || query.Get("Token") == "" {
+				c.AbortWithStatus(http.StatusBadRequest)
+				return
+			}
+			topic, err := arn.Parse(query.Get("TopicArn"))
+			if err != nil || topic.Service != "sns" || topic.Region == "" {
+				c.AbortWithStatus(http.StatusBadRequest)
+				return
+			}
+
+			// Use the same AWS endpoint catalog as the SNS client that creates the subscription.
+			endpoint, err := endpoints.DefaultResolver().EndpointFor("sns", topic.Region, endpoints.StrictMatchingOption)
+			if err != nil || (confirmationURL.Host != endpoint.Hostname && confirmationURL.Host != endpoint.Hostname+":443") {
+				c.AbortWithStatus(http.StatusBadRequest)
+				return
+			}
+			target := url.URL{
+				Scheme: "https",
+				Host:   endpoint.Hostname,
+				Path:   "/",
+				RawQuery: url.Values{
+					"Action":   {"ConfirmSubscription"},
+					"Token":    {query.Get("Token")},
+					"TopicArn": {query.Get("TopicArn")},
+				}.Encode(),
+			}
+			client := &http.Client{}
+			client.CheckRedirect = func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			}
+			request := &http.Request{Method: http.MethodGet, URL: &target}
+			response, err := client.Do(request.WithContext(c.Request.Context()))
 			if err != nil {
 				logger.From(c).WithError(err).Error("handle hook: AWS unable to confirm SNS subscription")
 				c.AbortWithStatus(http.StatusBadRequest)
