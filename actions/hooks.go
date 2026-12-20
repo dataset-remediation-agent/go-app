@@ -65,13 +65,19 @@ func HandleHook(storage storage.Storage) gin.HandlerFunc {
 
 			// Use the same AWS endpoint catalog as the SNS client that creates the subscription.
 			endpoint, err := endpoints.DefaultResolver().EndpointFor("sns", topic.Region, endpoints.StrictMatchingOption)
-			if err != nil || (confirmationURL.Host != endpoint.Hostname && confirmationURL.Host != endpoint.Hostname+":443") {
+			if err != nil {
+				c.AbortWithStatus(http.StatusBadRequest)
+				return
+			}
+			endpointURL, err := url.Parse(endpoint.URL)
+			if err != nil || endpointURL.Hostname() == "" ||
+				(confirmationURL.Host != endpointURL.Hostname() && confirmationURL.Host != endpointURL.Hostname()+":443") {
 				c.AbortWithStatus(http.StatusBadRequest)
 				return
 			}
 			target := url.URL{
 				Scheme: "https",
-				Host:   endpoint.Hostname,
+				Host:   endpointURL.Hostname(),
 				Path:   "/",
 				RawQuery: url.Values{
 					"Action":   {"ConfirmSubscription"},
