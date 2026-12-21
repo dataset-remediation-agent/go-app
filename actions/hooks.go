@@ -4,8 +4,11 @@ import (
 	"encoding/json"
 	"io/ioutil"
 	"net/http"
+	"net/url"
 	"strconv"
 
+	"github.com/aws/aws-sdk-go/aws/arn"
+	"github.com/aws/aws-sdk-go/aws/endpoints"
 	"github.com/gin-gonic/gin"
 	sns "github.com/robbiet480/go.sns"
 	"github.com/sirupsen/logrus"
@@ -42,7 +45,35 @@ func HandleHook(storage storage.Storage) gin.HandlerFunc {
 		}
 
 		if payload.Type == emails.SubConfirmationType {
-			response, err := http.Get(payload.SubscribeURL)
+			// Resolve the SNS endpoint from the verified topic, not from SubscribeURL.
+			topic, err := arn.Parse(payload.TopicArn)
+			if err != nil || topic.Service != "sns" || topic.Region == "" {
+				c.AbortWithStatus(http.StatusBadRequest)
+				return
+			}
+			endpoint, err := endpoints.DefaultResolver().EndpointFor(endpoints.SnsServiceID, topic.Region, endpoints.StrictMatchingOption)
+			if err != nil || endpoint.PartitionID != topic.Partition {
+				c.AbortWithStatus(http.StatusBadRequest)
+				return
+			}
+			base, err := url.Parse(endpoint.URL)
+			if err != nil || base.Scheme != "https" || base.Host == "" {
+				c.AbortWithStatus(http.StatusBadRequest)
+				return
+			}
+			subscribeURL, err := url.Parse(payload.SubscribeURL)
+			if err != nil || subscribeURL.Scheme != base.Scheme || subscribeURL.Host != base.Host ||
+				subscribeURL.User != nil || subscribeURL.Opaque != "" ||
+				(subscribeURL.Path != "" && subscribeURL.Path != "/") {
+				c.AbortWithStatus(http.StatusBadRequest)
+				return
+			}
+			base.RawQuery = subscribeURL.RawQuery
+			client := &http.Client{}
+			client.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
+				return http.ErrUseLastResponse
+			}
+			response, err := client.Get(base.String())
 			if err != nil {
 				logger.From(c).WithError(err).Error("handle hook: AWS unable to confirm SNS subscription")
 				c.AbortWithStatus(http.StatusBadRequest)
