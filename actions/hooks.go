@@ -59,11 +59,16 @@ func HandleHook(storage storage.Storage) gin.HandlerFunc {
 				return
 			}
 			endpoint, err := endpoints.DefaultResolver().EndpointFor("sns", hostParts[1], endpoints.StrictMatchingOption)
-			if err != nil || (subscribeURL.Host != endpoint.Hostname && subscribeURL.Host != endpoint.Hostname+":443") {
+			if err != nil {
 				c.AbortWithStatus(http.StatusBadRequest)
 				return
 			}
-			subscribeURL.Host = endpoint.Hostname
+			endpointURL, err := url.Parse(endpoint.URL)
+			if err != nil || (subscribeURL.Host != endpointURL.Hostname() && subscribeURL.Host != endpointURL.Hostname()+":443") {
+				c.AbortWithStatus(http.StatusBadRequest)
+				return
+			}
+			subscribeURL.Host = endpointURL.Hostname()
 			client := &http.Client{}
 			client.Timeout = 10 * time.Second
 			client.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
