@@ -4,8 +4,12 @@ import (
 	"encoding/json"
 	"io/ioutil"
 	"net/http"
+	"net/url"
 	"strconv"
+	"strings"
+	"time"
 
+	"github.com/aws/aws-sdk-go/aws/endpoints"
 	"github.com/gin-gonic/gin"
 	sns "github.com/robbiet480/go.sns"
 	"github.com/sirupsen/logrus"
@@ -42,7 +46,30 @@ func HandleHook(storage storage.Storage) gin.HandlerFunc {
 		}
 
 		if payload.Type == emails.SubConfirmationType {
-			response, err := http.Get(payload.SubscribeURL)
+			subscribeURL, err := url.Parse(payload.SubscribeURL)
+			if err != nil || subscribeURL.Scheme != "https" || subscribeURL.Opaque != "" || subscribeURL.User != nil {
+				c.AbortWithStatus(http.StatusBadRequest)
+				return
+			}
+
+			// Use AWS's endpoint catalog, not the callback, to choose the destination.
+			hostParts := strings.SplitN(subscribeURL.Hostname(), ".", 3)
+			if len(hostParts) != 3 || hostParts[0] != "sns" {
+				c.AbortWithStatus(http.StatusBadRequest)
+				return
+			}
+			endpoint, err := endpoints.DefaultResolver().EndpointFor("sns", hostParts[1], endpoints.StrictMatchingOption)
+			if err != nil || (subscribeURL.Host != endpoint.Hostname && subscribeURL.Host != endpoint.Hostname+":443") {
+				c.AbortWithStatus(http.StatusBadRequest)
+				return
+			}
+			subscribeURL.Host = endpoint.Hostname
+			client := &http.Client{}
+			client.Timeout = 10 * time.Second
+			client.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
+				return http.ErrUseLastResponse
+			}
+			response, err := client.Get(subscribeURL.String())
 			if err != nil {
 				logger.From(c).WithError(err).Error("handle hook: AWS unable to confirm SNS subscription")
 				c.AbortWithStatus(http.StatusBadRequest)
