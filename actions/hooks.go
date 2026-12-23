@@ -4,8 +4,11 @@ import (
 	"encoding/json"
 	"io/ioutil"
 	"net/http"
+	"net/url"
 	"strconv"
 
+	"github.com/aws/aws-sdk-go/aws/arn"
+	"github.com/aws/aws-sdk-go/aws/endpoints"
 	"github.com/gin-gonic/gin"
 	sns "github.com/robbiet480/go.sns"
 	"github.com/sirupsen/logrus"
@@ -42,7 +45,56 @@ func HandleHook(storage storage.Storage) gin.HandlerFunc {
 		}
 
 		if payload.Type == emails.SubConfirmationType {
-			response, err := http.Get(payload.SubscribeURL)
+			subscribeURL, err := url.Parse(payload.SubscribeURL)
+			if err != nil || subscribeURL.Scheme != "https" || subscribeURL.User != nil ||
+				subscribeURL.Opaque != "" || subscribeURL.Fragment != "" || subscribeURL.EscapedPath() != "/" {
+				c.AbortWithStatus(http.StatusBadRequest)
+				return
+			}
+
+			query, err := url.ParseQuery(subscribeURL.RawQuery)
+			if err != nil || query.Get("Action") != "ConfirmSubscription" || query.Get("Token") == "" {
+				c.AbortWithStatus(http.StatusBadRequest)
+				return
+			}
+			topic, err := arn.Parse(query.Get("TopicArn"))
+			if err != nil || topic.Service != endpoints.SnsServiceID || topic.Region == "" {
+				c.AbortWithStatus(http.StatusBadRequest)
+				return
+			}
+
+			// Use only regional SNS endpoints known to the same SDK that creates the topics.
+			var confirmationURL *url.URL
+			for _, partition := range endpoints.DefaultPartitions() {
+				if partition.ID() != topic.Partition {
+					continue
+				}
+				endpoint, err := partition.EndpointFor(endpoints.SnsServiceID, topic.Region, endpoints.StrictMatchingOption)
+				if err != nil {
+					break
+				}
+				base, err := url.Parse(endpoint.URL)
+				if err == nil && base.Scheme == "https" && base.Host == subscribeURL.Host {
+					base.Path = "/"
+					base.RawQuery = url.Values{
+						"Action":   {"ConfirmSubscription"},
+						"Token":    {query.Get("Token")},
+						"TopicArn": {query.Get("TopicArn")},
+					}.Encode()
+					confirmationURL = base
+				}
+				break
+			}
+			if confirmationURL == nil {
+				c.AbortWithStatus(http.StatusBadRequest)
+				return
+			}
+
+			client := &http.Client{}
+			client.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
+				return http.ErrUseLastResponse
+			}
+			response, err := client.Get(confirmationURL.String())
 			if err != nil {
 				logger.From(c).WithError(err).Error("handle hook: AWS unable to confirm SNS subscription")
 				c.AbortWithStatus(http.StatusBadRequest)
