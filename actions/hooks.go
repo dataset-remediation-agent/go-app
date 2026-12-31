@@ -4,8 +4,12 @@ import (
 	"encoding/json"
 	"io/ioutil"
 	"net/http"
+	"net/url"
 	"strconv"
+	"time"
 
+	"github.com/aws/aws-sdk-go/aws/arn"
+	"github.com/aws/aws-sdk-go/aws/endpoints"
 	"github.com/gin-gonic/gin"
 	sns "github.com/robbiet480/go.sns"
 	"github.com/sirupsen/logrus"
@@ -42,7 +46,42 @@ func HandleHook(storage storage.Storage) gin.HandlerFunc {
 		}
 
 		if payload.Type == emails.SubConfirmationType {
-			response, err := http.Get(payload.SubscribeURL)
+			subscribeURL, err := url.Parse(payload.SubscribeURL)
+			if err != nil || subscribeURL.Scheme != "https" || subscribeURL.User != nil || subscribeURL.Opaque != "" || subscribeURL.Fragment != "" || subscribeURL.EscapedPath() != "/" {
+				c.AbortWithStatus(http.StatusBadRequest)
+				return
+			}
+
+			query, err := url.ParseQuery(subscribeURL.RawQuery)
+			if err != nil || query.Get("Action") != "ConfirmSubscription" {
+				c.AbortWithStatus(http.StatusBadRequest)
+				return
+			}
+			topic, err := arn.Parse(query.Get("TopicArn"))
+			if err != nil || topic.Service != endpoints.SnsServiceID || topic.Region == "" {
+				c.AbortWithStatus(http.StatusBadRequest)
+				return
+			}
+
+			// Use the SDK's known SNS endpoints, not an endpoint synthesized for an unknown region.
+			endpoint, err := endpoints.DefaultResolver().EndpointFor(endpoints.SnsServiceID, topic.Region, endpoints.StrictMatchingOption)
+			if err != nil {
+				c.AbortWithStatus(http.StatusBadRequest)
+				return
+			}
+			target, err := url.Parse(endpoint.URL)
+			if err != nil || target.Scheme != "https" || target.Host != subscribeURL.Host {
+				c.AbortWithStatus(http.StatusBadRequest)
+				return
+			}
+			target.Path = "/"
+			target.RawQuery = query.Encode()
+			client := &http.Client{}
+			client.Timeout = 10 * time.Second
+			client.CheckRedirect = func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			}
+			response, err := client.Get(target.String())
 			if err != nil {
 				logger.From(c).WithError(err).Error("handle hook: AWS unable to confirm SNS subscription")
 				c.AbortWithStatus(http.StatusBadRequest)
